@@ -810,14 +810,12 @@ fn compile_rule_component(
     delimiter: char,
     decode_literals: bool,
 ) -> anyhow::Result<regex::Regex> {
-    let escape_literal = |literal: &str| -> anyhow::Result<String> {
+    let decode_literals = decode_literals && percent_decode_str(value).decode_utf8().is_ok();
+    let escape_literal = |literal: &str| {
         if decode_literals {
-            let decoded = percent_decode_str(literal)
-                .decode_utf8()
-                .context("asset rule URL path must be UTF-8")?;
-            Ok(regex::escape(&decoded))
+            regex::escape(&percent_decode_str(literal).decode_utf8_lossy())
         } else {
-            Ok(regex::escape(literal))
+            regex::escape(literal)
         }
     };
     let mut expression = String::from("^");
@@ -832,7 +830,7 @@ fn compile_rule_component(
         if character != '*' && !placeholder {
             continue;
         }
-        expression.push_str(&escape_literal(&value[literal_start..index])?);
+        expression.push_str(&escape_literal(&value[literal_start..index]));
         literal_start = index + 1;
         if character == '*' {
             if !captures.insert("splat".to_string()) {
@@ -856,7 +854,7 @@ fn compile_rule_component(
             delimiter = regex::escape(&delimiter.to_string())
         ));
     }
-    expression.push_str(&escape_literal(&value[literal_start..])?);
+    expression.push_str(&escape_literal(&value[literal_start..]));
     expression.push('$');
     regex::Regex::new(&expression).context("compile asset routing rule")
 }
@@ -1062,6 +1060,26 @@ fn absolute_header_rule_keeps_percent_encoded_pattern_tokens_literal() -> anyhow
     assert!(pattern
         .matches(Some("example.com"), "/other/:name/value")
         .is_none());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn absolute_header_rule_accepts_percent_encoded_non_utf8() -> anyhow::Result<()> {
+    let rules = parse_header_rules(
+        "https://example.com/a%E9b\n  X-Legacy: applied\nhttps://example.com/a^b\n  X-Example: applied",
+    )?;
+    assert!(decode_path("/a%E9b").is_none());
+    let literal_percent_path = decode_path("/a%25E9b").unwrap();
+    assert!(rules[0]
+        .pattern
+        .matches(Some("example.com"), &literal_percent_path)
+        .is_some());
+    let caret_path = decode_path("/a%5Eb").unwrap();
+    assert!(rules[1]
+        .pattern
+        .matches(Some("example.com"), &caret_path)
+        .is_some());
     Ok(())
 }
 
