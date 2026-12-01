@@ -1091,6 +1091,34 @@ pub(crate) fn refresh_embedded_root(scope: &str, parent: &StorageIdentity) {
     });
 }
 
+fn deserialize_facet_image(connection: &mut Connection, image: &[u8]) -> anyhow::Result<()> {
+    let pointer = unsafe { rusqlite::ffi::sqlite3_malloc64(image.len() as u64) }.cast::<u8>();
+    let pointer = std::ptr::NonNull::new(pointer)
+        .ok_or_else(|| anyhow::anyhow!("allocate an embedded facet database"))?;
+    let data = unsafe {
+        std::ptr::copy_nonoverlapping(image.as_ptr(), pointer.as_ptr(), image.len());
+        rusqlite::serialize::OwnedData::from_raw_nonnull(pointer, image.len())
+    };
+    connection.deserialize(rusqlite::MAIN_DB, data, true)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn deserializes_legacy_facet_image() -> anyhow::Result<()> {
+    let mut original = Connection::open_in_memory()?;
+    original.execute_batch("CREATE TABLE example (value); INSERT INTO example VALUES (42)")?;
+    let image = original.serialize(rusqlite::MAIN_DB)?;
+
+    let mut imported = Connection::open_in_memory()?;
+    deserialize_facet_image(&mut imported, &image)?;
+    assert_eq!(
+        imported.query_row("SELECT value FROM example", [], |row| row.get::<_, i32>(0))?,
+        42
+    );
+    Ok(())
+}
+
 /// Open a facet's own database file, which `crate::facet_streams`
 /// activated at `path`. A facet from before facets had streams of their own
 /// kept its database as an image in a row of its root's `_cf_FACETS`; a
@@ -1121,12 +1149,7 @@ pub(crate) fn open_embedded(
             .optional()?;
         if let Some(image) = image {
             let mut source = Connection::open_in_memory()?;
-            source.deserialize_read_exact(
-                rusqlite::MAIN_DB,
-                image.as_slice(),
-                image.len(),
-                true,
-            )?;
+            deserialize_facet_image(&mut source, &image)?;
             rusqlite::backup::Backup::new(&source, &mut connection)?
                 .run_to_completion(i32::MAX, std::time::Duration::ZERO, None)
                 .context("import the facet's legacy image")?;
