@@ -45,7 +45,7 @@ bytes = "1"
 celld-logic = { path = "crates/logic" }
 celld-ltx = { path = "crates/ltx" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-ed25519-dalek = { version = "2", features = ["pkcs8"] }
+ed25519-dalek = { version = "3.0.0", features = ["alloc", "pkcs8"] }
 encoding_rs = "0.8"
 # unstable-split gives the read and write halves as separate objects. The
 # tunnel needs them: a WebSocket read is not cancel-safe, so a live read
@@ -100,8 +100,8 @@ p521 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }
 pkcs8 = { version = "0.10", features = ["std", "pkcs5", "encryption"] }
 # X25519 key parsing and generation. `static_secrets` gives the owned
 # StaticSecret that a stored key needs; the ephemeral default cannot be
-# serialized. Version and feature follow deno's ext/node_crypto.
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+# serialized.
+x25519-dalek = { version = "3.0.0", features = ["getrandom", "static_secrets"] }
 # DSA, for reading legacy keys. Signing with DSA is not offered; the suite
 # only parses these. Version follows deno's ext/node_crypto.
 dsa = "0.6"

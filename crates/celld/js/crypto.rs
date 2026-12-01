@@ -1130,6 +1130,7 @@ fn crypto_operation(operation: &str, args: &serde_json::Value) -> Result<serde_j
             let mut rng = rand::rngs::OsRng;
             let (private, public) = match kind {
                 "rsa" => {
+                    use rsa::pkcs8::EncodePublicKey as _;
                     let bits = args
                         .get("modulusLength")
                         .and_then(serde_json::Value::as_u64)
@@ -1179,7 +1180,7 @@ fn crypto_operation(operation: &str, args: &serde_json::Value) -> Result<serde_j
                     )
                 }
                 "x25519" => {
-                    let secret = x25519_dalek::StaticSecret::random_from_rng(rng);
+                    let secret = x25519_dalek::StaticSecret::random();
                     let public = x25519_dalek::PublicKey::from(&secret);
                     (
                         x25519_pkcs8(&secret.to_bytes()),
@@ -1430,6 +1431,35 @@ fn crypto_operation(operation: &str, args: &serde_json::Value) -> Result<serde_j
         }
         _ => Err(anyhow!("unsupported crypto operation")),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dalek_generated_keys_round_trip() -> Result<()> {
+    use serde_json::json;
+
+    let ed = crypto_operation("asym-key-generate", &json!({ "type": "ed25519" }))?;
+    let data = json!([1, 2, 3]);
+    let signed = crypto_operation(
+        "ed25519-sign",
+        &json!({ "key": ed["privateDer"], "data": data }),
+    )?;
+    let verified = crypto_operation(
+        "ed25519-verify",
+        &json!({ "key": ed["publicDer"], "data": data, "signature": signed["bytes"] }),
+    )?;
+    assert_eq!(verified["ok"], true);
+
+    let alice = crypto_operation("asym-key-generate", &json!({ "type": "x25519" }))?;
+    let bob = crypto_operation("asym-key-generate", &json!({ "type": "x25519" }))?;
+    let derive = |own: &serde_json::Value, peer: &serde_json::Value| {
+        crypto_operation(
+            "x25519-derive",
+            &json!({ "private": own["privateDer"], "public": peer["publicDer"] }),
+        )
+    };
+    assert_eq!(derive(&alice, &bob)?, derive(&bob, &alice)?);
+    Ok(())
 }
 
 pub(super) fn op_crypto_operation(
