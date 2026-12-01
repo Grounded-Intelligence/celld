@@ -779,6 +779,7 @@ impl RulePattern {
                 Some(compile_rule_component(
                     url.host_str().context("asset rule URL has no host")?,
                     '.',
+                    false,
                 )?),
                 url.path().to_string(),
             )
@@ -788,10 +789,8 @@ impl RulePattern {
             }
             (None, value.to_string())
         };
-        Ok(Self {
-            host,
-            path: compile_rule_component(&path, '/')?,
-        })
+        let path = compile_rule_component(&path, '/', host.is_some())?;
+        Ok(Self { host, path })
     }
 
     fn matches(&self, host: Option<&str>, path: &str) -> Option<HashMap<String, String>> {
@@ -806,11 +805,33 @@ impl RulePattern {
     }
 }
 
-fn compile_rule_component(value: &str, delimiter: char) -> anyhow::Result<regex::Regex> {
+fn compile_rule_component(
+    value: &str,
+    delimiter: char,
+    decode_literals: bool,
+) -> anyhow::Result<regex::Regex> {
+    let decode_literals = decode_literals && percent_decode_str(value).decode_utf8().is_ok();
+    let escape_literal = |literal: &str| {
+        if decode_literals {
+            regex::escape(&percent_decode_str(literal).decode_utf8_lossy())
+        } else {
+            regex::escape(literal)
+        }
+    };
     let mut expression = String::from("^");
-    let mut characters = value.chars().peekable();
+    let mut characters = value.char_indices().peekable();
     let mut captures = std::collections::HashSet::new();
-    while let Some(character) = characters.next() {
+    let mut literal_start = 0;
+    while let Some((index, character)) = characters.next() {
+        let placeholder = character == ':'
+            && characters
+                .peek()
+                .is_some_and(|(_, next)| next.is_ascii_alphabetic());
+        if character != '*' && !placeholder {
+            continue;
+        }
+        expression.push_str(&escape_literal(&value[literal_start..index]));
+        literal_start = index + 1;
         if character == '*' {
             if !captures.insert("splat".to_string()) {
                 return Err(anyhow!("asset rules may contain only one splat"));
@@ -818,29 +839,22 @@ fn compile_rule_component(value: &str, delimiter: char) -> anyhow::Result<regex:
             expression.push_str("(?P<splat>.*)");
             continue;
         }
-        if character == ':'
-            && characters
-                .peek()
-                .is_some_and(|next| next.is_ascii_alphabetic())
+        let name_start = literal_start;
+        while let Some((index, _)) =
+            characters.next_if(|(_, next)| next.is_ascii_alphanumeric() || *next == '_')
         {
-            let mut name = String::new();
-            while characters
-                .peek()
-                .is_some_and(|next| next.is_ascii_alphanumeric() || *next == '_')
-            {
-                name.push(characters.next().unwrap());
-            }
-            if !captures.insert(name.clone()) {
-                return Err(anyhow!("asset rule placeholder {name:?} is duplicated"));
-            }
-            expression.push_str(&format!(
-                "(?P<{name}>[^{delimiter}]+)",
-                delimiter = regex::escape(&delimiter.to_string())
-            ));
-            continue;
+            literal_start = index + 1;
         }
-        expression.push_str(&regex::escape(&character.to_string()));
+        let name = &value[name_start..literal_start];
+        if !captures.insert(name.to_string()) {
+            return Err(anyhow!("asset rule placeholder {name:?} is duplicated"));
+        }
+        expression.push_str(&format!(
+            "(?P<{name}>[^{delimiter}]+)",
+            delimiter = regex::escape(&delimiter.to_string())
+        ));
     }
+    expression.push_str(&escape_literal(&value[literal_start..]));
     expression.push('$');
     regex::Regex::new(&expression).context("compile asset routing rule")
 }
@@ -1019,6 +1033,54 @@ fn strip_port(host: &str) -> &str {
 #[cfg(all(test, celld_internal_tests))]
 mod internal_tests {
     include!(env!("CELLD_INTERNAL_ASSETS_TESTS"));
+}
+
+#[cfg(test)]
+#[test]
+fn absolute_header_rule_matches_a_caret_in_the_request_path() -> anyhow::Result<()> {
+    let rules = parse_header_rules("https://example.com/a^b\n  X-Example: applied")?;
+    let path = decode_path("/a%5Eb").unwrap();
+    assert_eq!(path, "/a^b");
+    assert!(rules[0]
+        .pattern
+        .matches(Some("example.com"), &path)
+        .is_some());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn absolute_header_rule_keeps_percent_encoded_pattern_tokens_literal() -> anyhow::Result<()> {
+    let rules =
+        parse_header_rules("https://example.com/%2A/%3Aname/:suffix\n  X-Example: applied")?;
+    let pattern = &rules[0].pattern;
+    let path = decode_path("/%2A/%3Aname/value").unwrap();
+    let captures = pattern.matches(Some("example.com"), &path).unwrap();
+    assert_eq!(captures, HashMap::from([("suffix".into(), "value".into())]));
+    assert!(pattern
+        .matches(Some("example.com"), "/other/:name/value")
+        .is_none());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn absolute_header_rule_accepts_percent_encoded_non_utf8() -> anyhow::Result<()> {
+    let rules = parse_header_rules(
+        "https://example.com/a%E9b\n  X-Legacy: applied\nhttps://example.com/a^b\n  X-Example: applied",
+    )?;
+    assert!(decode_path("/a%E9b").is_none());
+    let literal_percent_path = decode_path("/a%25E9b").unwrap();
+    assert!(rules[0]
+        .pattern
+        .matches(Some("example.com"), &literal_percent_path)
+        .is_some());
+    let caret_path = decode_path("/a%5Eb").unwrap();
+    assert!(rules[1]
+        .pattern
+        .matches(Some("example.com"), &caret_path)
+        .is_some());
+    Ok(())
 }
 
 fn route(index: &AssetIndex, path: &str, include_not_found: bool) -> Route {
