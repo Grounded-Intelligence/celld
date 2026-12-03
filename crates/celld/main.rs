@@ -3444,7 +3444,7 @@ fn main() -> anyhow::Result<()> {
     // Parse the telemetry group once, before any command or runtime work.
     // Its specialized values share the strict scalar parsers in env_vars.
     let telemetry_config = celld::telemetry::Config::from_env()?;
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .ok();
     // Before the runtime exists, so every worker thread inherits a PKRU that
